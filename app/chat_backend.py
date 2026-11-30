@@ -27,6 +27,20 @@ class TaskCancelled(RuntimeError):
     pass
 
 
+class ThreadLocked(RuntimeError):
+    """Another Codex client (usually the ChatGPT desktop app) holds the thread's writer lock."""
+
+
+THREAD_LOCKED_MESSAGE = ('这段对话正在别的窗口里打开着，等它还回来，我们再继续吧？\n'
+                         '（提示：这段对话在 ChatGPT 等其他应用里打开过，白龙娘就暂时接不上了。'
+                         '退出那个应用，或者开始新对话就好。）')
+
+
+def codex_error(message):
+    if 'active writer' in str(message):return ThreadLocked(THREAD_LOCKED_MESSAGE)
+    return RuntimeError(message)
+
+
 def data_directory():
     from platform_support import user_data
     return user_data()
@@ -156,7 +170,7 @@ class CodexSession:
             message = self.next(deadline)
             if message.get('id') == request_id:
                 if 'error' in message:
-                    raise RuntimeError(message['error'].get('message', 'Codex请求失败'))
+                    raise codex_error(message['error'].get('message', 'Codex请求失败'))
                 return message.get('result') or {}
             self.event(message)
 
@@ -253,7 +267,7 @@ class CodexSession:
             if turn.get('status') == 'interrupted':
                 raise TaskCancelled('任务已停止，已有输出保存在历史对话中。')
             if turn.get('status') != 'completed':
-                raise RuntimeError((turn.get('error') or {}).get('message') or self.last_error or '任务没有成功完成。')
+                raise codex_error((turn.get('error') or {}).get('message') or self.last_error or '任务没有成功完成。')
             return {'threadId': self.thread_id, 'text': self.final_text() or '任务已完成，未返回文字结果。',
                     'transcript': self.transcript()}
         except Exception:

@@ -7,7 +7,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from chat_backend import HistoryStore, CodexSession, TaskCancelled
+from chat_backend import HistoryStore, CodexSession, TaskCancelled, ThreadLocked, THREAD_LOCKED_MESSAGE, codex_error
 
 
 class BackendTests(unittest.TestCase):
@@ -62,6 +62,17 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(calls[1][0],'thread/resume')
         self.assertEqual(calls[2][1]['sandboxPolicy']['type'],'workspaceWrite')
         self.assertEqual(calls[2][1]['approvalPolicy'],'on-request')
+
+    def test_writer_lock_error_is_explained_in_character(self):
+        s=CodexSession('.',thread_id='t')
+        def reply(text):return lambda deadline:{'id':s.sequence,'error':{'message':text}}
+        with patch.object(s,'send'),patch.object(s,'next',side_effect=reply('thread t already has an active writer')):
+            with self.assertRaises(ThreadLocked) as caught:s.rpc('thread/resume',{})
+        self.assertEqual(str(caught.exception),THREAD_LOCKED_MESSAGE);self.assertNotIn('active writer',str(caught.exception))
+        self.assertIsInstance(codex_error('thread t already has an active writer'),ThreadLocked)
+        with patch.object(s,'send'),patch.object(s,'next',side_effect=reply('rate limited')):
+            with self.assertRaises(RuntimeError) as caught:s.rpc('turn/start',{})
+        self.assertNotIsInstance(caught.exception,ThreadLocked);self.assertEqual(str(caught.exception),'rate limited')
 
 
 from PySide6.QtWidgets import QApplication,QLabel,QPushButton
