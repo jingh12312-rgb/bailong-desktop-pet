@@ -26,6 +26,12 @@ class PreferencesTests(unittest.TestCase):
   self.assertEqual(p.bubble_settings_dialog.pos(),pos)
   p.bubble_reset.click();self.assertEqual(p.bubble_percent,100);self.assertEqual(p.bubble_slider.value(),100);self.assertEqual(p.bubble.width(),300)
   self.assertTrue(p.bubble.close_button.isVisible())
+ def test_bubble_spinbox_tracks_slider(self):
+  p=self.pet;p.show_bubble_settings();spin=p.bubble_spin
+  self.assertEqual((spin.minimum(),spin.maximum(),spin.suffix()),(50,150,'%'));self.assertEqual(spin.value(),p.bubble_percent)
+  spin.setValue(120);self.assertEqual(p.bubble_slider.value(),120);self.assertEqual(p.bubble.width(),360)
+  p.bubble_slider.setValue(80);self.assertEqual(spin.value(),80)
+  p.bubble_reset.click();self.assertEqual(spin.value(),100)
  def test_blank_preview_is_temporary_and_real_bubbles_survive(self):
   p=self.pet;p.bubble.hide();p.show_bubble_settings()
   self.assertTrue(p.bubble.is_size_preview);self.assertTrue(p.bubble.isVisible())

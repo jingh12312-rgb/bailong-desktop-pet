@@ -193,6 +193,20 @@ class MovementTests(unittest.TestCase):
                 p.set_size_percent(previous)
         finally:p.size_dialog.hide();menu.deleteLater()
 
+    def test_size_spinbox_tracks_slider(self):
+        p=self.pet;previous=p.size_percent;p.show_size_dialog();spin,slider=p.size_spin,p.size_slider
+        try:
+            with patch.object(p.settings,'setValue') as save:
+                self.assertEqual((spin.minimum(),spin.maximum(),spin.suffix()),(50,200,'%'))
+                self.assertEqual(spin.value(),slider.value())
+                spin.setValue(73);self.assertEqual(slider.value(),73);self.assertEqual(p.size_percent,73)
+                save.assert_called_with('sizePercent',73)
+                slider.setValue(150);self.assertEqual(spin.value(),150)
+                spin.setValue(999);self.assertEqual((spin.value(),slider.value()),(200,200))
+                p.size_reset.click();self.assertEqual(spin.value(),100)
+                p.set_size_percent(previous)
+        finally:p.size_dialog.hide()
+
     def test_left_flight_waits_for_second_flap(self):
         p=self.pet;left=next(v for v in p.movement_slots if v['id']=='move03left');origin=QPoint(p.pos())
         with patch('pet.plan_movement',return_value=((320,150),True)):
