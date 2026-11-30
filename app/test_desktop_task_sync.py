@@ -8,6 +8,20 @@ from PySide6.QtWidgets import QApplication
 from desktop_task_sync import DesktopTaskReader,DesktopTaskSync
 app=QApplication.instance() or QApplication([])
 
+def named_threads(tmp):
+ """Thread a has a ChatGPT name and two turns (the first wrapped); thread b has no name."""
+ root=Path(tmp);now=int(time.time())
+ wrapped='\n# Files mentioned by the user:\n\n## test: /tmp/test/\n\n## My request:\n新建 hello.py\n'
+ c=sqlite3.connect(root/'state_5.sqlite');c.execute('CREATE TABLE threads(id,rollout_path,title,cwd,archived,thread_source,source,updated_at,name)')
+ c.execute('INSERT INTO threads VALUES(?,?,?,?,0,?,?,?,?)',('a','rollout-a.jsonl',wrapped,tmp,'user','vscode',now,'创建并运行 hello.py'))
+ c.execute('INSERT INTO threads VALUES(?,?,?,?,0,?,?,?,?)',('b','rollout-b.jsonl',wrapped,tmp,'user','vscode',now,None));c.commit();c.close()
+ c=sqlite3.connect(root/'thread_history_1.sqlite');c.execute('CREATE TABLE thread_turns(thread_id,turn_id,status,error_json,started_at,completed_at)');c.execute('CREATE TABLE thread_items(thread_id,turn_id,item_id,item_type,item_json,rollout_ordinal)')
+ for turn,text,start in (('t1',wrapped,now-60),('t2','很好\n',now)):
+  c.execute('INSERT INTO thread_turns VALUES(?,?,?,NULL,?,NULL)',('a',turn,'completed',start))
+  c.execute('INSERT INTO thread_items VALUES(?,?,?,?,?,?)',('a',turn,turn+'u','userMessage',json.dumps({'type':'userMessage','content':[{'type':'text','text':text}]}),0))
+ c.execute('INSERT INTO thread_turns VALUES(?,?,?,NULL,?,NULL)',('b','t3','completed',now));c.commit();c.close()
+ return root
+
 class ReaderTests(unittest.TestCase):
  def test_public_fields_only_and_root_to_model_mapping(self):
   with tempfile.TemporaryDirectory() as tmp:
@@ -20,6 +34,50 @@ class ReaderTests(unittest.TestCase):
    self.assertEqual(r['thread'],logical);self.assertEqual(r['actual'],actual)
    self.assertEqual(r['messages'],['正在核对文件']);self.assertEqual(r['final'],'完成结果');self.assertEqual(len(r['alerts']),1)
    self.assertNotIn('PRIVATE',str(rows));self.assertEqual(DesktopTaskReader(root).snapshots({logical}),[])
+
+ def test_title_uses_codex_name_and_each_turn_keeps_its_own_request(self):
+  with tempfile.TemporaryDirectory() as tmp:
+   root=named_threads(tmp);rows={r['key']:r for r in DesktopTaskReader(root).snapshots()}
+   self.assertEqual(rows['a:t1']['title'],'创建并运行 hello.py');self.assertEqual(rows['a:t1']['prompt'],'新建 hello.py');self.assertEqual(rows['a:t2']['prompt'],'很好')
+   self.assertEqual(rows['b:t3']['title'],'新建 hello.py');self.assertEqual(rows['b:t3']['prompt'],'')
+
+class HistoryMergeTests(unittest.TestCase):
+ def test_turns_of_one_thread_share_one_conversation_and_follow_renames(self):
+  from chat_backend import HistoryStore
+  with tempfile.TemporaryDirectory() as tmp:
+   controller=Mock(active=None);controller.store=HistoryStore(tmp)
+   pet=FakePet();pet.chat_controller=Mock(return_value=controller);sync=DesktopTaskSync(pet,Mock(),lambda:1000.)
+   base=dict(thread='t',actual='t',cwd=tmp,status='completed',error=None,started=1000,messages=[],final='好的',alerts=[],step='')
+   sync.history(dict(base,key='t:1',turn='1',title='旧名字',prompt='第一句'),{})
+   sync.history(dict(base,key='t:2',turn='2',title='新名字',prompt='第二句'),{})
+   chats=[c for c in controller.store.conversations if c.get('desktopSync')]
+   self.assertEqual(len(chats),1);self.assertEqual(chats[0]['title'],'Codex同步 · 新名字')
+   self.assertEqual([t['prompt'] for t in chats[0]['turns']],['第一句','第二句'])
+   record={};sync.history(dict(base,key='t:3',turn='3',title='新名字',prompt=''),record)
+   self.assertEqual(chats[0]['turns'][-1]['prompt'],'来自 Codex：新名字')
+   sync.history(dict(base,key='t:3',turn='3',title='新名字',prompt='第三句'),record)
+   self.assertEqual(chats[0]['turns'][-1]['prompt'],'第三句')
+ def test_backfill_fixes_old_turn_prompts_and_titles_once(self):
+  from chat_backend import HistoryStore
+  with tempfile.TemporaryDirectory() as tmp:
+   root=named_threads(tmp);store=HistoryStore(tmp);chat=store.new(tmp)
+   chat.update(desktopSync=True,threadId='a',title='Codex同步 · ')
+   chat['turns']=[{'prompt':'来自 Codex：','desktopTurnKey':'a:t1'},{'prompt':'来自 Codex：旧标题','desktopTurnKey':'a:t2'},{'prompt':'来自 Codex：','desktopTurnKey':'a:gone'}]
+   pet=FakePet();pet.chat=Mock(store=store);sync=DesktopTaskSync(pet,DesktopTaskReader(root),lambda:1000.)
+   sync.backfill()
+   self.assertEqual(chat['title'],'Codex同步 · 创建并运行 hello.py')
+   self.assertEqual([t['prompt'] for t in chat['turns']],['新建 hello.py','很好','来自 Codex：'])
+   self.assertTrue(sync.backfilled);pet.chat.refresh_list.assert_called_once()
+ def test_backfill_retries_after_a_failed_read_without_blocking_sync(self):
+  from chat_backend import HistoryStore
+  with tempfile.TemporaryDirectory() as tmp:
+   store=HistoryStore(tmp);chat=store.new(tmp);chat.update(desktopSync=True,threadId='a',title='Codex同步 · ')
+   reader=Mock();reader.snapshots.return_value=[]
+   reader.lookup.side_effect=[sqlite3.OperationalError('database is locked'),({},{'a':'名字'})]
+   pet=FakePet();pet.chat=Mock(store=store);sync=DesktopTaskSync(pet,reader,lambda:1000.)
+   sync.poll();self.assertFalse(sync.backfilled);reader.snapshots.assert_called_once()
+   sync.poll();self.assertTrue(sync.backfilled);self.assertEqual(chat['title'],'Codex同步 · 名字')
+   sync.poll();self.assertEqual(reader.lookup.call_count,2)
 
 class FakePet(QObject):
  def __init__(self):
@@ -55,6 +113,15 @@ class SyncTests(unittest.TestCase):
   self.now[0]+=299;self.sync.poll();self.pet.task_progress.assert_called_once()
   self.now[0]+=1;self.sync.poll();self.assertEqual(self.pet.task_progress.call_count,2)
   self.r['messages']=['新的公开进度'];self.sync.poll();self.assertEqual(self.pet.task_progress.call_args.args[1],'新的公开进度')
+ def test_rename_or_late_request_updates_history_without_new_notice(self):
+  self.sync.poll();self.sync.poll()
+  calls=self.sync.history.call_count;notices=self.pet.task_progress.call_count;change=self.sync.known['t:a']['last_change']
+  self.now[0]+=60;self.r['title']='新名字';self.sync.poll();self.assertEqual(self.sync.history.call_count,calls+1)
+  self.r['prompt']='补上的原话';self.sync.poll();self.assertEqual(self.sync.history.call_count,calls+2)
+  self.sync.poll();self.assertEqual(self.sync.history.call_count,calls+2)
+  self.assertEqual(self.pet.task_progress.call_count,notices);self.assertEqual(self.sync.known['t:a']['last_change'],change)
+  self.r['status']='completed';self.sync.poll();calls=self.sync.history.call_count
+  self.r['title']='完成后改名';self.sync.poll();self.assertEqual(self.sync.history.call_count,calls+1)
  def test_same_progress_is_not_reopened_on_other_state_updates(self):
   self.sync.poll();self.now[0]+=5;self.r['messages']=['同一段进度'];self.sync.poll()
   count=self.pet.task_progress.call_count

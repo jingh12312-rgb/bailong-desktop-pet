@@ -26,6 +26,24 @@ class BackendTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):HistoryStore(folder)
             self.assertEqual(path.read_text(),'broken')
 
+    def test_old_per_turn_sync_records_merge_once_with_backup(self):
+        with tempfile.TemporaryDirectory() as folder:
+            def old(key,thread,created,prompt):
+                return {'id':key,'title':'Codex同步 · 任务','created':created,'cwd':folder,'threadId':thread,'desktopSync':True,'desktopTurnKey':thread+':'+key,
+                        'turns':[{'prompt':prompt,'created':created,'status':'completed','output':'','events':[]}],'mode':'work'}
+            first=old('b','t','2026-11-28T17:03:00','第二轮');first['title']='Codex同步 · '
+            original=[first,{'id':'own','title':'自己的对话','created':'x','cwd':folder,'threadId':'mine','turns':[]},
+                      old('a','t','2026-11-28T17:02:00','第一轮'),old('c','u','2026-11-28T18:00:00','别的对话')]
+            path=Path(folder)/'conversations.json';path.write_text(json.dumps(original,ensure_ascii=False))
+            store=HistoryStore(folder)
+            synced=[c for c in store.conversations if c.get('desktopSync')]
+            self.assertEqual([c['threadId'] for c in synced],['t','u']);self.assertEqual(len(store.conversations),3)
+            self.assertEqual([t['prompt'] for t in synced[0]['turns']],['第一轮','第二轮'])
+            self.assertEqual([t['desktopTurnKey'] for t in synced[0]['turns']],['t:a','t:b'])
+            self.assertNotIn('desktopTurnKey',synced[0]);self.assertEqual(synced[0]['title'],'Codex同步 · 任务')
+            self.assertEqual(json.loads((Path(folder)/'conversations.json.bak').read_text()),original)
+            self.assertEqual(json.loads(path.read_text()),HistoryStore(folder).conversations)
+
     def test_output_assembly_prefers_final_answer(self):
         s=CodexSession('.')
         s.thread_id='t'

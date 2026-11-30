@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import shutil
 import subprocess
 import sys
 import threading
@@ -65,6 +66,39 @@ class HistoryStore:
                 if turn.get('status') == 'running':
                     turn['status'] = 'interrupted'
                     turn['error'] = '上次程序退出，任务未确认完成。'
+        self.merge_sync_records()
+
+    def merge_sync_records(self):
+        """Fold old Codex sync records (one conversation per turn) into one conversation per thread.
+
+        The file is first copied to conversations.json.bak (an existing backup is kept, so the
+        oldest pre-merge copy survives), and the merge can be undone by hand.
+        """
+        groups = {}
+        for chat in self.conversations:
+            if chat.get('desktopSync') and chat.get('desktopTurnKey'):
+                groups.setdefault(chat.get('threadId'), []).append(chat)
+        if not groups:
+            return
+        backup = self.path.with_name('conversations.json.bak')
+        if self.path.exists() and not backup.exists():
+            shutil.copy2(self.path, backup)
+        removed = set()
+        for chats in groups.values():
+            keep, turns = chats[0], []
+            for chat in chats:
+                key = chat.pop('desktopTurnKey')
+                for turn in chat.get('turns', []):
+                    turn.setdefault('desktopTurnKey', key)
+                    turns.append(turn)
+                if chat is not keep:
+                    removed.add(chat['id'])
+                    if chat.get('lastUsed', '') > keep.get('lastUsed', ''):keep['lastUsed'] = chat['lastUsed']
+            keep['turns'] = sorted(turns, key=lambda turn: turn.get('created', ''))
+            # Old records could have an empty title ("Codex同步 · "); keep the latest real one.
+            keep['title'] = next((c['title'] for c in reversed(chats) if c.get('title', '').split('·', 1)[-1].strip()), keep['title'])
+        self.conversations = [chat for chat in self.conversations if chat['id'] not in removed]
+        self.save()
 
     def new(self, cwd, mode='work'):
         chat = {'id': uuid.uuid4().hex, 'title': '新的对话', 'created': self.now(),
