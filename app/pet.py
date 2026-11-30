@@ -24,6 +24,12 @@ def clamp_position(position,size,area):
     return QPoint(max(area.left(),min(position.x(),max_x)),
                   max(area.top(),min(position.y(),max_y)))
 
+def fit_text_height(view,width,low=76,high=150):
+    """Height the text needs once wrapped to width, kept between low and high (longer text scrolls)."""
+    view.ensurePolished();document=view.document().clone()
+    document.setDefaultFont(view.font());document.setTextWidth(width)
+    return max(low,min(high,int(document.size().height()+2*view.frameWidth()+.999)))
+
 def percent_row(parent,name,slider):
     """Label row with a typed percentage that stays in sync with the slider."""
     low,high=slider.minimum(),slider.maximum()
@@ -106,7 +112,7 @@ class Bubble(QWidget):
         self.result_title=self.layout.itemAt(0).widget()
         result=QTextBrowser();result.setPlainText(text);result.setOpenLinks(False)
         result.setStyleSheet('QTextBrowser {color:#332644;background:transparent;border:0;font-size:12px;font-family:"Microsoft YaHei","Segoe UI";}')
-        base_height=150 if len(text)>180 or len(text.splitlines())>6 else 76
+        base_height=fit_text_height(result,300-26)
         result.setProperty('baseHeight',base_height);result.setFixedHeight(base_height)
         self.result_view=result
         self.layout.addWidget(result)
