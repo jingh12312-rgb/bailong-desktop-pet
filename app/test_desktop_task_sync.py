@@ -38,7 +38,7 @@ class ReaderTests(unittest.TestCase):
  def test_title_uses_codex_name_and_each_turn_keeps_its_own_request(self):
   with tempfile.TemporaryDirectory() as tmp:
    root=named_threads(tmp);rows={r['key']:r for r in DesktopTaskReader(root).snapshots()}
-   self.assertEqual(rows['a:t1']['title'],'创建并运行 hello.py');self.assertEqual(rows['a:t1']['prompt'],'新建 hello.py');self.assertEqual(rows['a:t2']['prompt'],'很好')
+   self.assertEqual(rows['a:t1']['title'],'创建并运行 hello.py');self.assertEqual(rows['a:t1']['prompt'],'新建 hello.py\n附件：test（/tmp/test/）');self.assertEqual(rows['a:t2']['prompt'],'很好')
    self.assertEqual(rows['b:t3']['title'],'新建 hello.py');self.assertEqual(rows['b:t3']['prompt'],'')
 
 class HistoryMergeTests(unittest.TestCase):
@@ -66,7 +66,7 @@ class HistoryMergeTests(unittest.TestCase):
    pet=FakePet();pet.chat=Mock(store=store);sync=DesktopTaskSync(pet,DesktopTaskReader(root),lambda:1000.)
    sync.backfill()
    self.assertEqual(chat['title'],'Codex同步 · 创建并运行 hello.py')
-   self.assertEqual([t['prompt'] for t in chat['turns']],['新建 hello.py','很好','来自 Codex：'])
+   self.assertEqual([t['prompt'] for t in chat['turns']],['新建 hello.py\n附件：test（/tmp/test/）','很好','来自 Codex：'])
    self.assertTrue(sync.backfilled);pet.chat.refresh_list.assert_called_once()
  def test_backfill_retries_after_a_failed_read_without_blocking_sync(self):
   from chat_backend import HistoryStore

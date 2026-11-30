@@ -36,10 +36,20 @@ def request_text(text):
     if '## My request:' in text:text=text.split('## My request:',1)[1].strip()
     return text
 
+def attachments(text):
+    """Files listed in ChatGPT's wrapper, as 'name（path）'."""
+    text=str(text or '')
+    if '# Files mentioned by the user:' not in text or '## My request:' not in text:return []
+    section=text.split('# Files mentioned by the user:',1)[1].split('## My request:',1)[0]
+    return [m.group(1).strip()+'（'+m.group(2).strip()+'）' for m in re.finditer(r'^## (.+?): (.+)$',section,re.M)]
+
 def message_text(content):
+    """A turn's request without the wrapper, with any attached files on a line below."""
     try:parts=json.loads(content) if content else []
     except (ValueError,TypeError):return ''
-    return request_text('\n'.join(str(p.get('text','')) for p in parts if isinstance(p,dict) and p.get('type')=='text'))
+    text='\n'.join(str(p.get('text','')) for p in parts if isinstance(p,dict) and p.get('type')=='text')
+    files=attachments(text)
+    return request_text(text)+('\n附件：'+'、'.join(files) if files else '')
 
 def thread_title(title,name):
     """ChatGPT's name for the thread, else the first request without its wrapper, on one line."""
