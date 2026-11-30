@@ -74,8 +74,8 @@ class HistoryStore:
         return chat
 
     @staticmethod
-    def now():
-        return datetime.now().isoformat(timespec='seconds')
+    def now(precise=False):
+        return datetime.now().isoformat(timespec='microseconds' if precise else 'seconds')
 
     def save(self):
         self.directory.mkdir(parents=True, exist_ok=True)

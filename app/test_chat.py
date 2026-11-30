@@ -107,6 +107,46 @@ class ChatUiTests(unittest.TestCase):
         self.assertEqual(idle[1].text(),'待机动作02');idle[1].trigger()
         self.assertEqual(self.pet.current,self.pet.idles[1]);menu.deleteLater()
 
+    def test_startup_picks_last_used_conversation_not_sync_record(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store=HistoryStore(folder);first=store.new(folder);second=store.new(folder)
+            first['title']='写报告';second['title']='查额度'
+            sync=store.new(folder);sync.update(desktopSync=True,title='Codex同步 · 任务');store.save()
+            c=ChatController(self.pet,folder)
+            try:
+                self.assertEqual(c.active['id'],second['id'])
+                self.assertIn('查额度',c.composer.chat_label.text())
+                c.select(first['id']);c.flush()
+            finally:c.shutdown()
+            c=ChatController(self.pet,folder)
+            try:
+                self.assertEqual(c.active['id'],first['id'])
+                self.assertIn('写报告',c.composer.chat_label.text())
+            finally:c.shutdown()
+
+    def test_switches_within_one_second_keep_their_order(self):
+        from datetime import datetime as real
+        with tempfile.TemporaryDirectory() as folder:
+            store=HistoryStore(folder);first=store.new(folder);second=store.new(folder);store.save()
+            c=ChatController(self.pet,folder)
+            try:
+                with patch('chat_backend.datetime') as clock:
+                    clock.now.return_value=real(2026,11,30,12,0,0,100000);c.select(first['id'])
+                    clock.now.return_value=real(2026,11,30,12,0,0,900000);c.select(second['id'])
+                c.flush()
+            finally:c.shutdown()
+            c=ChatController(self.pet,folder)
+            try:self.assertEqual(c.active['id'],second['id'])
+            finally:c.shutdown()
+
+    def test_folder_change_announces_new_conversation(self):
+        c=self.controller
+        with tempfile.TemporaryDirectory() as folder,patch('chat_ui.QFileDialog.getExistingDirectory',return_value=folder):
+            c.choose_folder()
+            self.assertEqual(c.active['cwd'],str(Path(folder).resolve()))
+            self.assertIn('新文件夹',c.composer.status.text());self.assertIn('新文件夹',c.window.status.text())
+            self.assertIn('新的对话',c.composer.chat_label.text())
+
     def test_composer_stays_below_pet_at_screen_edges(self):
         c=self.controller;c.toggle()
         self.pet.move(self.pet.constrained_position(QPoint(99999,99999)))
