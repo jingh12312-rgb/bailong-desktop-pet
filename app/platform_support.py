@@ -33,14 +33,20 @@ def mac_fullscreen():
         front=NSWorkspace.sharedWorkspace().frontmostApplication()
         pid=front.processIdentifier()
         if pid==os.getpid():return False
-        from desktop_visibility import covers_monitor
+        from desktop_visibility import app_fullscreen
         displays=q.CGGetActiveDisplayList(32,None,None)[1]
         monitors=[]
         for display in displays:
             r=q.CGDisplayBounds(display);monitors.append((r.origin.x,r.origin.y,r.origin.x+r.size.width,r.origin.y+r.size.height))
+        windows,strips=[],[]
         for w in q.CGWindowListCopyWindowInfo(q.kCGWindowListOptionOnScreenOnly|q.kCGWindowListExcludeDesktopElements,q.kCGNullWindowID) or []:
-            if w.get(q.kCGWindowOwnerPID)!=pid or w.get(q.kCGWindowLayer)!=0:continue
+            if w.get(q.kCGWindowOwnerPID)!=pid:continue
             b=w[q.kCGWindowBounds];r=(b['X'],b['Y'],b['X']+b['Width'],b['Y']+b['Height'])
-            return any(covers_monitor(r,m) for m in monitors)
+            # Any of the app's windows may be the notch strip (layer 26, alpha 0 when tested).
+            strips.append(r)
+            # Native fullscreen adds a transparent title-bar strip above the screen,
+            # often listed first; skip invisible windows and check every remaining one.
+            if w.get(q.kCGWindowLayer)==0 and w.get(q.kCGWindowAlpha,1)>0:windows.append(r)
+        return app_fullscreen(windows,strips,monitors)
     except (ImportError,AttributeError,KeyError,TypeError):pass
     return False
