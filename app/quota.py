@@ -57,7 +57,7 @@ def find_codex():
             return located
     profile = Path(os.environ.get('USERPROFILE') or Path.home())
     if sys.platform=='darwin':
-        for path in (Path('/Applications/Codex.app/Contents/Resources/codex'),profile/'Applications/Codex.app/Contents/Resources/codex',Path('/opt/homebrew/bin/codex'),Path('/usr/local/bin/codex'),profile/'.local/bin/codex'):
+        for path in (Path('/Applications/Codex.app/Contents/Resources/codex'),profile/'Applications/Codex.app/Contents/Resources/codex',Path('/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex'),profile/'Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex',Path('/opt/homebrew/bin/codex'),Path('/usr/local/bin/codex'),profile/'.local/bin/codex'):
             if path.is_file() and os.access(path,os.X_OK):return str(path)
         raise RuntimeError('没有找到 Codex。请安装 Codex，或设置 BAILONG_CODEX 指向 codex 可执行文件。')
     local = Path(os.environ.get('LOCALAPPDATA') or profile / 'AppData' / 'Local')
