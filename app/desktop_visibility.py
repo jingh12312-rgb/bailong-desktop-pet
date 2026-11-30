@@ -8,6 +8,27 @@ def covers_monitor(window, monitor, tolerance=2):
             and window[2] >= monitor[2]-tolerance and window[3] >= monitor[3]-tolerance)
 
 
+def notch_fullscreen(window, strips, monitor, tolerance=2):
+    """Native fullscreen on a notched screen starts the window below the notch and
+    gives the band above it to a full-width strip window owned by the same app.
+    A zoomed window sits only 1pt lower when tested (38pt gap vs 37pt), so a
+    tolerance between the two would rest on a 1pt margin; the strip, which a
+    zoomed window lacks, is a sturdier signal. This is a geometric heuristic,
+    not the system's fullscreen state."""
+    t = tolerance
+    left, top, right, bottom = monitor
+    if not (window[0] <= left+t and window[2] >= right-t and window[3] >= bottom-t and window[1] > top+t):
+        return False
+    return any(abs(s[0]-left) <= t and abs(s[1]-top) <= t and abs(s[2]-right) <= t and abs(s[3]-window[1]) <= t
+               for s in strips)
+
+
+def app_fullscreen(windows, strips, monitors, tolerance=2):
+    """windows: the app's visible main-layer rects; strips: all of its rects."""
+    return any(covers_monitor(w, m, tolerance) or notch_fullscreen(w, strips, m, tolerance)
+               for w in windows for m in monitors)
+
+
 class FullscreenDetector:
     def __init__(self):
         self.user32 = None

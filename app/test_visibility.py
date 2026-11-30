@@ -3,10 +3,38 @@ os.environ['QT_QPA_PLATFORM']='offscreen'
 import unittest
 from unittest.mock import patch
 from PySide6.QtWidgets import QApplication
-from desktop_visibility import covers_monitor
+from desktop_visibility import covers_monitor, app_fullscreen
 from pet import Pet
 
 app=QApplication.instance() or QApplication([])
+
+# Real window lists recorded on an M1 Pro (macOS 14.8.9): an external 1920x1080
+# main screen plus the notched built-in screen to its right.
+EXTERNAL=(0,0,1920,1080); NOTCH=(1920,98,3432,1080); MONITORS=[EXTERNAL,NOTCH]
+
+class MacFullscreenGeometryTests(unittest.TestCase):
+    def check(self, all_rects, visible, expected):
+        self.assertEqual(app_fullscreen(visible, all_rects, MONITORS), expected)
+
+    def test_external_fullscreen(self):
+        strip=(0,-44,1920,0); main=(0,0,1920,1080)
+        self.check([strip,main],[main],True)
+
+    def test_notch_fullscreen_electron_app(self):
+        notch=(1920,98,3432,135); title=(1920,135,3432,179); main=(1920,135,3432,1080)
+        self.check([notch,title,main],[main],True)
+
+    def test_notch_fullscreen_native_app(self):
+        notch=(1920,98,3432,135); toolbar=(1920,135,3432,203); main=(1920,135,3432,1080)
+        self.check([notch,toolbar,main],[toolbar,main],True)
+
+    def test_zoomed_window_on_notch_screen_is_not_fullscreen(self):
+        status=(1207,0,1247,24); main=(1920,136,3432,1080)
+        self.check([status,main],[main],False)
+
+    def test_ordinary_window(self):
+        status=(1205,0,1245,24); main=(228,54,1740,941)
+        self.check([status,main],[main],False)
 
 class VisibilityTests(unittest.TestCase):
     @classmethod
