@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import shutil
 import subprocess
 import sys
 import threading
@@ -25,6 +26,20 @@ PERSONA = ('你是GPT白龙娘桌宠中的白龙娘，是一位温柔、聪明�
 
 class TaskCancelled(RuntimeError):
     pass
+
+
+class ThreadLocked(RuntimeError):
+    """Another Codex client (usually the ChatGPT desktop app) holds the thread's writer lock."""
+
+
+THREAD_LOCKED_MESSAGE = ('这段对话正在别的窗口里打开着，等它还回来，我们再继续吧？\n'
+                         '（提示：这段对话在 ChatGPT 等其他应用里打开过，白龙娘就暂时接不上了。'
+                         '退出那个应用，或者开始新对话就好。）')
+
+
+def codex_error(message):
+    if 'active writer' in str(message):return ThreadLocked(THREAD_LOCKED_MESSAGE)
+    return RuntimeError(message)
 
 
 def data_directory():
@@ -51,6 +66,39 @@ class HistoryStore:
                 if turn.get('status') == 'running':
                     turn['status'] = 'interrupted'
                     turn['error'] = '上次程序退出，任务未确认完成。'
+        self.merge_sync_records()
+
+    def merge_sync_records(self):
+        """Fold old Codex sync records (one conversation per turn) into one conversation per thread.
+
+        The file is first copied to conversations.json.bak (an existing backup is kept, so the
+        oldest pre-merge copy survives), and the merge can be undone by hand.
+        """
+        groups = {}
+        for chat in self.conversations:
+            if chat.get('desktopSync') and chat.get('desktopTurnKey'):
+                groups.setdefault(chat.get('threadId'), []).append(chat)
+        if not groups:
+            return
+        backup = self.path.with_name('conversations.json.bak')
+        if self.path.exists() and not backup.exists():
+            shutil.copy2(self.path, backup)
+        removed = set()
+        for chats in groups.values():
+            keep, turns = chats[0], []
+            for chat in chats:
+                key = chat.pop('desktopTurnKey')
+                for turn in chat.get('turns', []):
+                    turn.setdefault('desktopTurnKey', key)
+                    turns.append(turn)
+                if chat is not keep:
+                    removed.add(chat['id'])
+                    if chat.get('lastUsed', '') > keep.get('lastUsed', ''):keep['lastUsed'] = chat['lastUsed']
+            keep['turns'] = sorted(turns, key=lambda turn: turn.get('created', ''))
+            # Old records could have an empty title ("Codex同步 · "); keep the latest real one.
+            keep['title'] = next((c['title'] for c in reversed(chats) if c.get('title', '').split('·', 1)[-1].strip()), keep['title'])
+        self.conversations = [chat for chat in self.conversations if chat['id'] not in removed]
+        self.save()
 
     def new(self, cwd, mode='work'):
         chat = {'id': uuid.uuid4().hex, 'title': '新的对话', 'created': self.now(),
@@ -60,8 +108,8 @@ class HistoryStore:
         return chat
 
     @staticmethod
-    def now():
-        return datetime.now().isoformat(timespec='seconds')
+    def now(precise=False):
+        return datetime.now().isoformat(timespec='microseconds' if precise else 'seconds')
 
     def save(self):
         self.directory.mkdir(parents=True, exist_ok=True)
@@ -156,7 +204,7 @@ class CodexSession:
             message = self.next(deadline)
             if message.get('id') == request_id:
                 if 'error' in message:
-                    raise RuntimeError(message['error'].get('message', 'Codex请求失败'))
+                    raise codex_error(message['error'].get('message', 'Codex请求失败'))
                 return message.get('result') or {}
             self.event(message)
 
@@ -253,7 +301,7 @@ class CodexSession:
             if turn.get('status') == 'interrupted':
                 raise TaskCancelled('任务已停止，已有输出保存在历史对话中。')
             if turn.get('status') != 'completed':
-                raise RuntimeError((turn.get('error') or {}).get('message') or self.last_error or '任务没有成功完成。')
+                raise codex_error((turn.get('error') or {}).get('message') or self.last_error or '任务没有成功完成。')
             return {'threadId': self.thread_id, 'text': self.final_text() or '任务已完成，未返回文字结果。',
                     'transcript': self.transcript()}
         except Exception:

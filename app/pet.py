@@ -5,7 +5,7 @@ from datetime import datetime
 from PIL import Image
 from PySide6.QtCore import Qt, QTimer, QThread, Signal, QPoint, QPointF, QRect, QRectF, QSize, QSettings, QEvent
 from PySide6.QtGui import QImage, QPixmap, QPainter, QRegion, QCursor, QIcon, QTransform
-from PySide6.QtWidgets import QApplication, QWidget, QLabel, QVBoxLayout, QProgressBar, QMenu, QMessageBox, QProgressDialog, QPushButton, QSystemTrayIcon, QTextBrowser, QSlider, QDialog, QCheckBox
+from PySide6.QtWidgets import QApplication, QWidget, QLabel, QVBoxLayout, QHBoxLayout, QProgressBar, QMenu, QMessageBox, QProgressDialog, QPushButton, QSystemTrayIcon, QTextBrowser, QSlider, QSpinBox, QDialog, QCheckBox
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from quota import read_quota, quota_windows
 from version import VERSION
@@ -23,6 +23,22 @@ def clamp_position(position,size,area):
     max_y=max(area.top(),area.bottom()-size.height()+1)
     return QPoint(max(area.left(),min(position.x(),max_x)),
                   max(area.top(),min(position.y(),max_y)))
+
+def fit_text_height(view,width,low=76,high=150):
+    """Height the text needs once wrapped to width, kept between low and high (longer text scrolls)."""
+    view.ensurePolished();document=view.document().clone()
+    document.setDefaultFont(view.font());document.setTextWidth(width)
+    return max(low,min(high,int(document.size().height()+2*view.frameWidth()+.999)))
+
+def percent_row(parent,name,slider):
+    """Label row with a typed percentage that stays in sync with the slider."""
+    low,high=slider.minimum(),slider.maximum()
+    spin=QSpinBox(parent);spin.setRange(low,high);spin.setSuffix('%');spin.setValue(slider.value())
+    slider.valueChanged.connect(spin.setValue);spin.valueChanged.connect(slider.setValue)
+    row=QHBoxLayout();row.setSpacing(4)
+    row.addWidget(QLabel(f'{name}：',parent));row.addWidget(spin)
+    row.addWidget(QLabel(f'（{low}%—{high}%）',parent));row.addStretch()
+    return row,spin
 
 class QuotaWorker(QThread):
     ready=Signal(object)
@@ -66,6 +82,13 @@ class Bubble(QWidget):
         for button in self.findChildren(QPushButton):
             if button is not self.close_button:
                 button.setStyleSheet(f'color:#60358c;background:#eee5f7;border:0;border-radius:7px;padding:{max(3,round(7*s))}px;')
+        # Widgets added to a bubble that is already showing appear only on a
+        # later event, so adjustSize() below would size the bubble without
+        # them and cut off wrapped text. Show them now.
+        if self.isVisible():
+            for i in range(self.layout.count()):
+                widget=self.layout.itemAt(i).widget()
+                if widget:widget.show()
         self.close_button.setStyleSheet(f'QPushButton {{color:#776783;background:transparent;border:0;border-radius:8px;font-size:{max(12,round(19*s))}px;}} QPushButton:hover {{background:#eee5f7;color:#503768;}}')
         self.adjustSize();self.close_button.move(self.width()-self.close_button.width()-5,5);self.close_button.raise_()
     def paintEvent(self,event):
@@ -96,7 +119,7 @@ class Bubble(QWidget):
         self.result_title=self.layout.itemAt(0).widget()
         result=QTextBrowser();result.setPlainText(text);result.setOpenLinks(False)
         result.setStyleSheet('QTextBrowser {color:#332644;background:transparent;border:0;font-size:12px;font-family:"Microsoft YaHei","Segoe UI";}')
-        base_height=150 if len(text)>180 or len(text.splitlines())>6 else 76
+        base_height=fit_text_height(result,300-26)
         result.setProperty('baseHeight',base_height);result.setFixedHeight(base_height)
         self.result_view=result
         self.layout.addWidget(result)
@@ -708,22 +731,22 @@ class Pet(QWidget):
             dialog=QDialog(self,Qt.WindowType.Tool|Qt.WindowType.WindowStaysOnTopHint)
             dialog.setWindowTitle('对话框大小与提醒');layout=QVBoxLayout(dialog)
             layout.setContentsMargins(18,16,18,16);layout.setSpacing(14)
-            label=QLabel(dialog);slider=QSlider(Qt.Orientation.Horizontal,dialog)
+            slider=QSlider(Qt.Orientation.Horizontal,dialog)
             slider.setRange(50,150);slider.setMinimumWidth(280)
             slider.valueChanged.connect(self.set_bubble_percent)
-            slider.valueChanged.connect(lambda value:label.setText(f'对话框大小：{value}%（50%—150%）'))
+            row,spin=percent_row(dialog,'对话框大小',slider)
             reset=QPushButton('恢复默认大小',dialog);reset.clicked.connect(lambda:slider.setValue(100))
             mute=QCheckBox('禁用聊天气泡提醒',dialog)
             mute.setToolTip('关闭任务接收、进展、异常和完成气泡；互动与额度气泡不受影响。')
             mute.toggled.connect(self.set_task_bubbles_disabled)
             done=QPushButton('完成',dialog);done.clicked.connect(dialog.accept)
             dialog.finished.connect(self.finish_bubble_preview)
-            for widget in (label,slider,reset,mute,done):layout.addWidget(widget)
-            self.bubble_settings_dialog=dialog;self.bubble_slider=slider;self.bubble_size_label=label
+            layout.addLayout(row)
+            for widget in (slider,reset,mute,done):layout.addWidget(widget)
+            self.bubble_settings_dialog=dialog;self.bubble_slider=slider;self.bubble_spin=spin
             self.bubble_reset=reset;self.task_bubble_checkbox=mute
         if not self.bubble.isVisible():
             self.bubble_timer.stop();self.bubble.size_preview();self.position_bubble()
-        self.bubble_size_label.setText(f'对话框大小：{self.bubble_percent}%（50%—150%）')
         self.bubble_slider.setValue(self.bubble_percent)
         self.task_bubble_checkbox.setChecked(self.task_bubbles_disabled)
         self.bubble_settings_dialog.adjustSize()
@@ -739,16 +762,15 @@ class Pet(QWidget):
             dialog=QDialog(self,Qt.WindowType.Tool|Qt.WindowType.WindowStaysOnTopHint)
             dialog.setWindowTitle('调节桌宠大小');layout=QVBoxLayout(dialog)
             layout.setContentsMargins(18,16,18,16);layout.setSpacing(14)
-            label=QLabel(dialog);slider=QSlider(Qt.Orientation.Horizontal,dialog)
+            slider=QSlider(Qt.Orientation.Horizontal,dialog)
             slider.setRange(50,200);slider.setMinimumWidth(280)
             slider.valueChanged.connect(self.set_size_percent)
-            slider.valueChanged.connect(lambda value:label.setText(f'桌宠大小：{value}%（50%—200%）'))
+            row,spin=percent_row(dialog,'桌宠大小',slider)
             close=QPushButton('完成',dialog);close.clicked.connect(dialog.accept)
             reset=QPushButton('恢复默认',dialog);reset.clicked.connect(lambda:slider.setValue(100))
-            layout.addWidget(label);layout.addWidget(slider);layout.addWidget(reset);layout.addWidget(close)
-            self.size_dialog=dialog;self.size_slider=slider;self.size_label=label
+            layout.addLayout(row);layout.addWidget(slider);layout.addWidget(reset);layout.addWidget(close)
+            self.size_dialog=dialog;self.size_slider=slider;self.size_spin=spin
             self.size_reset=reset
-        self.size_label.setText(f'桌宠大小：{self.size_percent}%（50%—200%）')
         self.size_slider.setValue(self.size_percent)
         self.size_dialog.adjustSize()
         self.position_size_dialog(reserve=True)

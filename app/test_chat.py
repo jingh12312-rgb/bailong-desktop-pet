@@ -7,7 +7,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from chat_backend import HistoryStore, CodexSession, TaskCancelled
+from chat_backend import HistoryStore, CodexSession, TaskCancelled, ThreadLocked, THREAD_LOCKED_MESSAGE, codex_error
 
 
 class BackendTests(unittest.TestCase):
@@ -25,6 +25,24 @@ class BackendTests(unittest.TestCase):
             path=Path(folder)/'conversations.json';path.write_text('broken')
             with self.assertRaises(RuntimeError):HistoryStore(folder)
             self.assertEqual(path.read_text(),'broken')
+
+    def test_old_per_turn_sync_records_merge_once_with_backup(self):
+        with tempfile.TemporaryDirectory() as folder:
+            def old(key,thread,created,prompt):
+                return {'id':key,'title':'Codex同步 · 任务','created':created,'cwd':folder,'threadId':thread,'desktopSync':True,'desktopTurnKey':thread+':'+key,
+                        'turns':[{'prompt':prompt,'created':created,'status':'completed','output':'','events':[]}],'mode':'work'}
+            first=old('b','t','2026-11-28T17:03:00','第二轮');first['title']='Codex同步 · '
+            original=[first,{'id':'own','title':'自己的对话','created':'x','cwd':folder,'threadId':'mine','turns':[]},
+                      old('a','t','2026-11-28T17:02:00','第一轮'),old('c','u','2026-11-28T18:00:00','别的对话')]
+            path=Path(folder)/'conversations.json';path.write_text(json.dumps(original,ensure_ascii=False))
+            store=HistoryStore(folder)
+            synced=[c for c in store.conversations if c.get('desktopSync')]
+            self.assertEqual([c['threadId'] for c in synced],['t','u']);self.assertEqual(len(store.conversations),3)
+            self.assertEqual([t['prompt'] for t in synced[0]['turns']],['第一轮','第二轮'])
+            self.assertEqual([t['desktopTurnKey'] for t in synced[0]['turns']],['t:a','t:b'])
+            self.assertNotIn('desktopTurnKey',synced[0]);self.assertEqual(synced[0]['title'],'Codex同步 · 任务')
+            self.assertEqual(json.loads((Path(folder)/'conversations.json.bak').read_text()),original)
+            self.assertEqual(json.loads(path.read_text()),HistoryStore(folder).conversations)
 
     def test_output_assembly_prefers_final_answer(self):
         s=CodexSession('.')
@@ -63,6 +81,17 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(calls[2][1]['sandboxPolicy']['type'],'workspaceWrite')
         self.assertEqual(calls[2][1]['approvalPolicy'],'on-request')
 
+    def test_writer_lock_error_is_explained_in_character(self):
+        s=CodexSession('.',thread_id='t')
+        def reply(text):return lambda deadline:{'id':s.sequence,'error':{'message':text}}
+        with patch.object(s,'send'),patch.object(s,'next',side_effect=reply('thread t already has an active writer')):
+            with self.assertRaises(ThreadLocked) as caught:s.rpc('thread/resume',{})
+        self.assertEqual(str(caught.exception),THREAD_LOCKED_MESSAGE);self.assertNotIn('active writer',str(caught.exception))
+        self.assertIsInstance(codex_error('thread t already has an active writer'),ThreadLocked)
+        with patch.object(s,'send'),patch.object(s,'next',side_effect=reply('rate limited')):
+            with self.assertRaises(RuntimeError) as caught:s.rpc('turn/start',{})
+        self.assertNotIsInstance(caught.exception,ThreadLocked);self.assertEqual(str(caught.exception),'rate limited')
+
 
 from PySide6.QtWidgets import QApplication,QLabel,QPushButton
 from PySide6.QtCore import QPoint,Qt
@@ -95,6 +124,46 @@ class ChatUiTests(unittest.TestCase):
         idle=actions['待机差分动画'].menu().actions()
         self.assertEqual(idle[1].text(),'待机动作02');idle[1].trigger()
         self.assertEqual(self.pet.current,self.pet.idles[1]);menu.deleteLater()
+
+    def test_startup_picks_last_used_conversation_not_sync_record(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store=HistoryStore(folder);first=store.new(folder);second=store.new(folder)
+            first['title']='写报告';second['title']='查额度'
+            sync=store.new(folder);sync.update(desktopSync=True,title='Codex同步 · 任务');store.save()
+            c=ChatController(self.pet,folder)
+            try:
+                self.assertEqual(c.active['id'],second['id'])
+                self.assertIn('查额度',c.composer.chat_label.text())
+                c.select(first['id']);c.flush()
+            finally:c.shutdown()
+            c=ChatController(self.pet,folder)
+            try:
+                self.assertEqual(c.active['id'],first['id'])
+                self.assertIn('写报告',c.composer.chat_label.text())
+            finally:c.shutdown()
+
+    def test_switches_within_one_second_keep_their_order(self):
+        from datetime import datetime as real
+        with tempfile.TemporaryDirectory() as folder:
+            store=HistoryStore(folder);first=store.new(folder);second=store.new(folder);store.save()
+            c=ChatController(self.pet,folder)
+            try:
+                with patch('chat_backend.datetime') as clock:
+                    clock.now.return_value=real(2026,11,30,12,0,0,100000);c.select(first['id'])
+                    clock.now.return_value=real(2026,11,30,12,0,0,900000);c.select(second['id'])
+                c.flush()
+            finally:c.shutdown()
+            c=ChatController(self.pet,folder)
+            try:self.assertEqual(c.active['id'],second['id'])
+            finally:c.shutdown()
+
+    def test_folder_change_announces_new_conversation(self):
+        c=self.controller
+        with tempfile.TemporaryDirectory() as folder,patch('chat_ui.QFileDialog.getExistingDirectory',return_value=folder):
+            c.choose_folder()
+            self.assertEqual(c.active['cwd'],str(Path(folder).resolve()))
+            self.assertIn('新文件夹',c.composer.status.text());self.assertIn('新文件夹',c.window.status.text())
+            self.assertIn('新的对话',c.composer.chat_label.text())
 
     def test_composer_stays_below_pet_at_screen_edges(self):
         c=self.controller;c.toggle()

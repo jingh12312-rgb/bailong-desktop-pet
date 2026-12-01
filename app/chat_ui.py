@@ -32,7 +32,7 @@ class Composer(QWidget):
         super().__init__(None, FLAGS)
         self.setWindowTitle('白龙娘 · 对话模式')
         self.setStyleSheet(STYLE)
-        self.setFixedSize(280, 152)
+        self.setFixedSize(280, 166)
         self.setStyleSheet(STYLE+'QPushButton {padding:4px 5px;font-size:11px;} QComboBox {padding:2px;font-size:11px;}')
         layout = QVBoxLayout(self)
         layout.setContentsMargins(7, 5, 7, 6)
@@ -43,6 +43,10 @@ class Composer(QWidget):
         head.addWidget(self.status, 1)
         close = QPushButton('×'); close.setFixedWidth(22); close.clicked.connect(self.close)
         head.addWidget(close); layout.addLayout(head)
+        self.chat_label = QLabel()
+        self.chat_label.setStyleSheet('color:#8a7a99;font-size:10px;')
+        layout.addWidget(self.chat_label)
+        self.show_chat(None)
         self.editor = QPlainTextEdit()
         self.editor.setPlaceholderText('主人，把想做的事告诉我吧…\nCtrl+Enter 发送，Enter 换行')
         layout.addWidget(self.editor, 1)
@@ -58,6 +62,12 @@ class Composer(QWidget):
         from PySide6.QtGui import QShortcut, QKeySequence
         self.shortcut = QShortcut(QKeySequence('Ctrl+Return'), self)
         self.shortcut.activated.connect(self.submit)
+
+    def show_chat(self, title):
+        """Show which conversation the next message goes to, elided to one line."""
+        text = '当前对话：' + (title or '新的对话')
+        self.chat_label.setText(self.chat_label.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, self.width() - 14))
+        self.chat_label.setToolTip(text)
 
     def submit(self):
         text = self.editor.toPlainText().strip()
@@ -173,8 +183,19 @@ class ChatController(QObject):
         self.window.new_chat.connect(self.new_chat)
         for source in (self.composer,self.window):
             source.stop.connect(self.stop);source.folder.connect(self.choose_folder)
-        if self.store.conversations:self.active=self.store.conversations[-1]
+        self.active=self.last_used()
         self.refresh_list()
+
+    def last_used(self):
+        """The conversation used most recently, else the newest one that is not a Codex sync record."""
+        chats=self.store.conversations;used=[c for c in chats if c.get('lastUsed')]
+        if used:return max(used,key=lambda c:c['lastUsed'])
+        return next((c for c in reversed(chats) if not c.get('desktopSync')),None)
+
+    def activate(self, chat):
+        self.active=chat
+        # Microseconds, so two switches within one second still keep their order.
+        if chat:chat['lastUsed']=HistoryStore.now(precise=True);self.dirty=True
 
     @property
     def busy(self):return self.running_turn is not None
@@ -211,12 +232,12 @@ class ChatController(QObject):
         self.window.list.blockSignals(False);self.render()
 
     def select(self, chat_id):
-        self.active=next((c for c in self.store.conversations if c['id']==chat_id),None);self.render()
+        self.activate(next((c for c in self.store.conversations if c['id']==chat_id),None));self.render()
 
     def new_chat(self):
         if self.busy:
             self.pet.say('主人，手头这件事还没忙完呢，完成或停止后，我们再开一段新对话好不好？');return
-        self.active=self.store.new(self.active['cwd'] if self.active else self.default_cwd)
+        self.activate(self.store.new(self.active['cwd'] if self.active else self.default_cwd))
         self.refresh_list();self.window.editor.clear();self.composer.editor.clear()
         self.composer.status.setText('主人，新对话准备好啦。')
 
@@ -225,15 +246,17 @@ class ChatController(QObject):
         folder=QFileDialog.getExistingDirectory(self.window if self.window.isVisible() else self.composer,'选择任务文件夹',str(self.active['cwd'] if self.active else self.default_cwd))
         if folder:
             # A different project gets its own Codex context.
-            self.active=self.store.new(folder);self.refresh_list()
+            self.activate(self.store.new(folder));self.refresh_list()
             self.composer.folder_button.setToolTip(folder)
+            notice='主人，换到新文件夹啦，我们从一段新对话开始吧。'
+            self.composer.status.setText(notice);self.window.status.setText(notice)
 
     def submit(self, prompt):
         if self.busy or self.closing:return
         from quota import find_codex
         try:
             find_codex()
-            if self.active is None:self.active=self.store.new(self.default_cwd)
+            self.activate(self.active or self.store.new(self.default_cwd))
             Path(self.active['cwd']).mkdir(parents=True,exist_ok=True)
         except Exception as error:
             self.pet.say('唔，主人，我暂时没能连上Codex：'+str(error),10000);return
@@ -363,6 +386,7 @@ class ChatController(QObject):
 
     def render(self):
         chat=self.active
+        self.composer.show_chat(chat['title'] if chat else None)
         if not chat:
             self.window.view.setPlainText('主人，我在这里等你呀。把想做的事写在下方，我们就可以开始啦。')
             self.window.path_label.setText('我会把任务文件放在这里：'+str(self.default_cwd));return

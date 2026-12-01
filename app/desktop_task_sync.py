@@ -30,6 +30,39 @@ def problem_summary(detail,exit_code=None):
     else:reason='工具执行异常'+(f'（返回码 {exit_code}）' if exit_code is not None else '')
     return '主人，这一步没有成功。\n原因：'+reason+('\n错误摘要：'+excerpt if excerpt else '\n暂时没有更详细的错误信息。')+'\n任务是否完成会另外通知你。'
 
+def request_text(text):
+    """The user's own words, without the file list ChatGPT wraps around a request."""
+    text=str(text or '').strip()
+    if '## My request:' in text:text=text.split('## My request:',1)[1].strip()
+    return text
+
+def attachments(text):
+    """Files listed in ChatGPT's wrapper, as 'name（path）'."""
+    text=str(text or '')
+    if '# Files mentioned by the user:' not in text or '## My request:' not in text:return []
+    section=text.split('# Files mentioned by the user:',1)[1].split('## My request:',1)[0]
+    return [m.group(1).strip()+'（'+m.group(2).strip()+'）' for m in re.finditer(r'^## (.+?): (.+)$',section,re.M)]
+
+def message_text(content):
+    """A turn's request without the wrapper, with any attached files on a line below."""
+    try:parts=json.loads(content) if content else []
+    except (ValueError,TypeError):return ''
+    text='\n'.join(str(p.get('text','')) for p in parts if isinstance(p,dict) and p.get('type')=='text')
+    files=attachments(text)
+    return request_text(text)+('\n附件：'+'、'.join(files) if files else '')
+
+def thread_title(title,name):
+    """ChatGPT's name for the thread, else the first request without its wrapper, on one line."""
+    return ' '.join((str(name or '').strip() or request_text(title)).split())
+
+def name_column(state):
+    # Older Codex databases have no name column.
+    return 'name' if 'name' in {row[1] for row in state.execute('PRAGMA table_info(threads)')} else 'NULL'
+
+def turn_prompt(history,actual,turn):
+    row=history.execute("SELECT json_extract(item_json,'$.content') FROM thread_items WHERE thread_id=? AND turn_id=? AND item_type='userMessage' ORDER BY rollout_ordinal LIMIT 1",(actual,turn)).fetchone()
+    return message_text(row[0]) if row else ''
+
 def readonly(path):
     connection=sqlite3.connect(Path(path).resolve().as_uri()+'?mode=ro',uri=True,timeout=.15)
     connection.execute('PRAGMA query_only=ON')
@@ -43,12 +76,14 @@ class DesktopTaskReader:
         if not all(p.is_file() for p in paths):return []
         state=readonly(paths[0]);history=readonly(paths[1]);result=[]
         try:
-            threads=state.execute("SELECT id,rollout_path,title,cwd FROM threads WHERE archived=0 AND updated_at>=? AND (thread_source='user' OR thread_source IS NULL) AND source NOT LIKE '%subagent%' ORDER BY updated_at DESC LIMIT 40",(int(time.time())-86400,)).fetchall()
-            for logical,path,title,cwd in threads:
+            threads=state.execute("SELECT id,rollout_path,title,cwd,"+name_column(state)+" FROM threads WHERE archived=0 AND updated_at>=? AND (thread_source='user' OR thread_source IS NULL) AND source NOT LIKE '%subagent%' ORDER BY updated_at DESC LIMIT 40",(int(time.time())-86400,)).fetchall()
+            for logical,path,title,cwd,name in threads:
                 ids=UUID.findall(str(path));actual=ids[-1] if ids else logical
                 if logical in excluded or actual in excluded:continue
+                title=thread_title(title,name)
                 rows=history.execute('SELECT turn_id,status,error_json,started_at,completed_at FROM thread_turns WHERE thread_id=? ORDER BY started_at DESC LIMIT 3',(actual,)).fetchall()
                 for turn,status,error,started,completed in rows:
+                    prompt=turn_prompt(history,actual,turn)
                     # Project only public messages and tool status, never reasoning,
                     # tool arguments, successful command output or encrypted content.
                     items=history.execute("SELECT item_id,item_type,json_extract(item_json,'$.phase'),json_extract(item_json,'$.text'),json_extract(item_json,'$.status'),json_extract(item_json,'$.exitCode'),json_extract(item_json,'$.error'),json_extract(item_json,'$.questions'),CASE WHEN json_extract(item_json,'$.status')='failed' OR json_extract(item_json,'$.exitCode') NOT IN (0) THEN substr(json_extract(item_json,'$.aggregatedOutput'),-2500) ELSE NULL END FROM thread_items WHERE thread_id=? AND turn_id=? AND item_type IN ('agentMessage','commandExecution','fileChange','mcpToolCall','webSearch','imageGeneration','imageView') ORDER BY rollout_ordinal DESC LIMIT 200",(actual,turn)).fetchall()[::-1]
@@ -66,14 +101,30 @@ class DesktopTaskReader:
                                 alerts.append((item_id,problem_summary(item_error or failed_output,exit_code)))
                             elif item_status in ('inProgress','running'):
                                 steps.append({'commandExecution':'正在执行操作','fileChange':'正在修改文件','mcpToolCall':'正在调用工具','webSearch':'正在查阅资料','imageGeneration':'正在生成图片','imageView':'正在查看图片'}.get(typ,'正在处理'))
-                    result.append(dict(key=actual+':'+turn,thread=logical,actual=actual,turn=turn,title=title,cwd=cwd,status=status,error=error,started=started or 0,completed=completed,messages=messages,final=final,alerts=alerts,step=steps[-1] if steps else ''))
+                    result.append(dict(key=actual+':'+turn,thread=logical,actual=actual,turn=turn,title=title,prompt=prompt,cwd=cwd,status=status,error=error,started=started or 0,completed=completed,messages=messages,final=final,alerts=alerts,step=steps[-1] if steps else ''))
         finally:state.close();history.close()
         return sorted(result,key=lambda r:r['started'])
+    def lookup(self,keys,threads):
+        """Request text per turn key and title per thread, at any age, for older sync records."""
+        paths=(self.home/'state_5.sqlite',self.home/'thread_history_1.sqlite')
+        if not all(p.is_file() for p in paths):return {},{}
+        state=readonly(paths[0]);history=readonly(paths[1]);prompts={};titles={}
+        try:
+            column=name_column(state)
+            for thread in threads:
+                row=state.execute('SELECT title,'+column+' FROM threads WHERE id=?',(thread,)).fetchone()
+                if row and thread_title(*row):titles[thread]=thread_title(*row)
+            for key in keys:
+                actual,_,turn=str(key).partition(':')
+                text=turn_prompt(history,actual,turn)
+                if text:prompts[key]=text
+        finally:state.close();history.close()
+        return prompts,titles
 
 class DesktopTaskSync(QObject):
     def __init__(self,pet,reader=None,clock=time.time):
         super().__init__(pet);self.pet=pet;self.reader=reader or DesktopTaskReader();self.clock=clock
-        self.born=clock();self.known={};self.running=set();self.bootstrap=True;self.errors=0
+        self.born=clock();self.known={};self.running=set();self.bootstrap=True;self.errors=0;self.backfilled=False
         self.timer=QTimer(self);self.timer.setInterval(1000);self.timer.timeout.connect(self.poll)
     def start(self):self.timer.start();self.poll()
     def stop(self):self.timer.stop()
@@ -108,19 +159,43 @@ class DesktopTaskSync(QObject):
             if self.pet.chat:self.pet.chat.store.save()
         self.pet.task_progress(title,text,details)
         return True
+    def backfill(self):
+        """Once per run: give older sync records their real request text and Codex's thread name."""
+        controller=self.pet.chat
+        chats=[c for c in controller.store.conversations if c.get('desktopSync')]
+        if not chats:self.backfilled=True;return
+        keys={t['desktopTurnKey'] for c in chats for t in c['turns'] if t.get('desktopTurnKey') and str(t.get('prompt','')).startswith('来自 Codex：')}
+        prompts,titles=self.reader.lookup(keys,{c.get('threadId') for c in chats if c.get('threadId')})
+        changed=False
+        for chat in chats:
+            title=titles.get(chat.get('threadId'))
+            if title and chat['title']!='Codex同步 · '+title[:45]:chat['title']='Codex同步 · '+title[:45];changed=True
+            for turn in chat['turns']:
+                if turn.get('desktopTurnKey') in prompts and str(turn.get('prompt','')).startswith('来自 Codex：'):
+                    turn['prompt']=prompts[turn['desktopTurnKey']];changed=True
+        if changed:controller.store.save();controller.refresh_list()
+        # Marked only after success, so a briefly locked database is retried on a later poll.
+        self.backfilled=True
     def history(self,snapshot,record):
         controller=self.pet.chat_controller()
         if not controller:return
         if not record.get('chat_id'):
-            chat=next((c for c in controller.store.conversations if c.get('desktopTurnKey')==snapshot['key']),None)
-            if chat is None:chat=controller.store.new(snapshot['cwd'])
-            chat['desktopSync']=True;chat['desktopTurnKey']=snapshot['key']
-            chat['threadId']=snapshot['thread'];chat['title']='Codex同步 · '+str(snapshot['title'])[:45]
-            if not chat['turns']:chat['turns'].append({'prompt':'来自 Codex：'+str(snapshot['title']),'created':controller.store.now(),'status':'running','output':'','events':[]})
-            record.update(chat_id=chat['id'],chat=chat,turn=chat['turns'][-1])
+            # One pet conversation per Codex thread; each Codex turn is a turn inside it.
+            chat=next((c for c in controller.store.conversations if c.get('desktopSync') and c.get('threadId')==snapshot['thread']),None)
+            if chat is None:
+                chat=controller.store.new(snapshot['cwd']);chat['desktopSync']=True;chat['threadId']=snapshot['thread']
+            turn=next((t for t in chat['turns'] if t.get('desktopTurnKey')==snapshot['key']),None)
+            if turn is None:
+                turn={'prompt':snapshot.get('prompt') or '来自 Codex：'+str(snapshot['title']),'created':controller.store.now(),'status':'running','output':'','events':[],'desktopTurnKey':snapshot['key']}
+                chat['turns'].append(turn)
+            record.update(chat_id=chat['id'],chat=chat,turn=turn)
             record['seen']={tuple(s) for s in record['turn'].get('syncNotices',[])}
             record['repeat_times']=record['turn'].get('syncRepeatTimes',{})
-        turn=record['turn'];turn['events']=snapshot['messages'][-100:]+[text for _,text in snapshot['alerts']]
+        record['chat']['title']='Codex同步 · '+str(snapshot['title'])[:45]
+        turn=record['turn']
+        # A brand-new turn can be seen before Codex has stored its request; fill it in later.
+        if snapshot.get('prompt') and str(turn.get('prompt','')).startswith('来自 Codex：'):turn['prompt']=snapshot['prompt']
+        turn['events']=snapshot['messages'][-100:]+[text for _,text in snapshot['alerts']]
         turn['output']=snapshot['final'];turn['result']=snapshot['final']
         turn['status']='running' if snapshot['status'] in ACTIVE else snapshot['status']
         if snapshot['error']:turn['error']=str(snapshot['error'])
@@ -134,6 +209,10 @@ class DesktopTaskSync(QObject):
             if self.running:self._progress(next(iter(self.running)),'主人，同步记录暂时没保存好。','任务还没有确认完成，请到 Codex 查看最新状态。',lambda k=next(iter(self.running)):self.details(k),repeat=True)
     def _poll(self):
         if not self.pet.settings.value('syncCodexTasks',True,type=bool):return
+        if not self.backfilled and self.pet.chat:
+            # A failed backfill must not hold up the regular sync below.
+            try:self.backfill()
+            except (OSError,sqlite3.Error,ValueError):pass
         try:rows=self.reader.snapshots(self.excluded());self.errors=0
         except (OSError,sqlite3.Error,ValueError):
             self.errors+=1
@@ -154,7 +233,10 @@ class DesktopTaskSync(QObject):
                     self._progress(key,'主人，我收到啦！','这就认真帮你处理 Codex 里的任务。',lambda k=key:self.details(k))
             record=self.known[key]
             fingerprint=(snapshot['status'],tuple(snapshot['messages']),snapshot['final'],str(snapshot['error']),tuple(snapshot['alerts']),snapshot['step'])
+            meta=(snapshot['title'],snapshot.get('prompt'))
             if fingerprint==record['fingerprint']:
+                # A rename or a late-stored request updates the history only, with no new notice.
+                if meta!=record.get('meta'):record['meta']=meta;self.history(snapshot,record)
                 warning=record.get('warning')
                 if warning:self._progress(key,warning[0],warning[1],lambda k=key:self.details(k),repeat=True)
                 if active and self.clock()-record['last_notice']>=300:
@@ -162,7 +244,7 @@ class DesktopTaskSync(QObject):
                     if not warning:self._progress(key,'主人，我还在留意进展…',('已经有一会儿没有新进度了；任务还没有报告完成，你可以到 Codex 看看是否需要处理。' if quiet else (snapshot['messages'][-1] if snapshot['messages'] else (snapshot['step'] or 'Codex 尚未报告完成，我会继续留意最新进展。'))),lambda k=key:self.details(k),repeat=True)
                     record['last_notice']=self.clock()
                 continue
-            record['fingerprint']=fingerprint;record['last_change']=self.clock();self.history(snapshot,record)
+            record['fingerprint']=fingerprint;record['meta']=meta;record['last_change']=self.clock();self.history(snapshot,record)
             latest=snapshot['messages'][-1] if snapshot['messages'] else ''
             if latest!=record.get('warning_progress','') or snapshot['status']=='completed':record.pop('warning',None)
             for aid,text in snapshot['alerts']:

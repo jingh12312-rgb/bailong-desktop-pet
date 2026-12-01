@@ -26,6 +26,29 @@ class PreferencesTests(unittest.TestCase):
   self.assertEqual(p.bubble_settings_dialog.pos(),pos)
   p.bubble_reset.click();self.assertEqual(p.bubble_percent,100);self.assertEqual(p.bubble_slider.value(),100);self.assertEqual(p.bubble.width(),300)
   self.assertTrue(p.bubble.close_button.isVisible())
+ def test_bubble_spinbox_tracks_slider(self):
+  p=self.pet;p.show_bubble_settings();spin=p.bubble_spin
+  self.assertEqual((spin.minimum(),spin.maximum(),spin.suffix()),(50,150,'%'));self.assertEqual(spin.value(),p.bubble_percent)
+  spin.setValue(120);self.assertEqual(p.bubble_slider.value(),120);self.assertEqual(p.bubble.width(),360)
+  p.bubble_slider.setValue(80);self.assertEqual(spin.value(),80)
+  p.bubble_reset.click();self.assertEqual(spin.value(),100)
+ def test_result_text_height_fits_wrapped_text_within_limits(self):
+  p=self.pet;p.bubble.set_scale_percent(100);heights=[]
+  for text in ('短消息','这段对话正在别的窗口里打开着，等它还回来，我们再继续吧？\n（提示：这段对话在 ChatGPT 等其他应用里打开过，白龙娘就暂时接不上了。退出那个应用，或者开始新对话就好。）','很长'*400):
+   p.bubble.task_result('标题',text,lambda:None);app.processEvents()
+   view=p.bubble.result_view;heights.append(view.height())
+   if len(text)<200:self.assertEqual(view.verticalScrollBar().maximum(),0)
+  self.assertEqual(heights[0],76);self.assertGreater(heights[1],76);self.assertEqual(heights[2],150)
+ def test_new_bubble_keeps_full_height_when_one_is_already_open(self):
+  p=self.pet;p.bubble.set_scale_percent(100)
+  line='印记亮起来啦！从今天起，我就是主人的白龙眷属了。'
+  title='主人，这段对话正在别的窗口里打开着，等它还回来再继续吧'
+  for show in (lambda:p.bubble.message(line),lambda:p.bubble.task_result(title,'短结果',lambda:None)):
+   p.bubble.hide();show();app.processEvents();fresh=p.bubble.height()
+   show();app.processEvents()
+   self.assertEqual(p.bubble.height(),fresh)
+   first=p.bubble.layout.itemAt(0).widget()
+   self.assertGreaterEqual(first.height(),first.heightForWidth(first.width()))
  def test_blank_preview_is_temporary_and_real_bubbles_survive(self):
   p=self.pet;p.bubble.hide();p.show_bubble_settings()
   self.assertTrue(p.bubble.is_size_preview);self.assertTrue(p.bubble.isVisible())
