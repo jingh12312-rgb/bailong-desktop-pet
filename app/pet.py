@@ -82,6 +82,13 @@ class Bubble(QWidget):
         for button in self.findChildren(QPushButton):
             if button is not self.close_button:
                 button.setStyleSheet(f'color:#60358c;background:#eee5f7;border:0;border-radius:7px;padding:{max(3,round(7*s))}px;')
+        # Widgets added to a bubble that is already showing appear only on a
+        # later event, so adjustSize() below would size the bubble without
+        # them and cut off wrapped text. Show them now.
+        if self.isVisible():
+            for i in range(self.layout.count()):
+                widget=self.layout.itemAt(i).widget()
+                if widget:widget.show()
         self.close_button.setStyleSheet(f'QPushButton {{color:#776783;background:transparent;border:0;border-radius:8px;font-size:{max(12,round(19*s))}px;}} QPushButton:hover {{background:#eee5f7;color:#503768;}}')
         self.adjustSize();self.close_button.move(self.width()-self.close_button.width()-5,5);self.close_button.raise_()
     def paintEvent(self,event):

@@ -39,6 +39,16 @@ class PreferencesTests(unittest.TestCase):
    view=p.bubble.result_view;heights.append(view.height())
    if len(text)<200:self.assertEqual(view.verticalScrollBar().maximum(),0)
   self.assertEqual(heights[0],76);self.assertGreater(heights[1],76);self.assertEqual(heights[2],150)
+ def test_new_bubble_keeps_full_height_when_one_is_already_open(self):
+  p=self.pet;p.bubble.set_scale_percent(100)
+  line='印记亮起来啦！从今天起，我就是主人的白龙眷属了。'
+  title='主人，这段对话正在别的窗口里打开着，等它还回来再继续吧'
+  for show in (lambda:p.bubble.message(line),lambda:p.bubble.task_result(title,'短结果',lambda:None)):
+   p.bubble.hide();show();app.processEvents();fresh=p.bubble.height()
+   show();app.processEvents()
+   self.assertEqual(p.bubble.height(),fresh)
+   first=p.bubble.layout.itemAt(0).widget()
+   self.assertGreaterEqual(first.height(),first.heightForWidth(first.width()))
  def test_blank_preview_is_temporary_and_real_bubbles_survive(self):
   p=self.pet;p.bubble.hide();p.show_bubble_settings()
   self.assertTrue(p.bubble.is_size_preview);self.assertTrue(p.bubble.isVisible())
